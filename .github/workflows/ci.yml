@@ -1,0 +1,27 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release
+            flags: "-DCMAKE_BUILD_TYPE=Release"
+          - name: asan-ubsan
+            flags: "-DCMAKE_BUILD_TYPE=Debug -DMINIKV_SANITIZE=ON"
+          - name: tsan
+            flags: "-DCMAKE_BUILD_TYPE=Debug -DMINIKV_TSAN=ON"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build -j2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
