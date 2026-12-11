@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "store.hpp"
@@ -26,13 +27,29 @@ struct CommandHooks {
   std::function<std::string()> aof_info;
 };
 
+/// Per-connection state. Passing no session means a trusted caller (AOF replay, tests):
+/// no authentication and no limits are applied.
+struct Session {
+  bool authed = false;
+  int auth_failures = 0;
+};
+
+/// Hardening for a server that is reachable by strangers.
+struct Policy {
+  std::string password;                       // empty = no authentication
+  std::unordered_set<std::string> disabled;   // upper-case command names answered as unknown
+  size_t max_keys = 0;                        // 0 = unlimited; new keys beyond this get an OOM error
+};
+
 class Commands {
  public:
   Commands(Store& store, Stats& stats, CommandHooks hooks = {});
 
   /// Run one command, appending the RESP reply to `out`.
   /// Returns false when the connection should be closed after the reply (QUIT).
-  bool execute(const std::vector<std::string>& argv, std::string& out);
+  bool execute(const std::vector<std::string>& argv, std::string& out, Session* session = nullptr);
+
+  void set_policy(Policy p) { policy_ = std::move(p); }
 
  private:
   using Handler = void (Commands::*)(const std::vector<std::string>&, std::string&);
@@ -73,6 +90,7 @@ class Commands {
   Store& store_;
   Stats& stats_;
   CommandHooks hooks_;
+  Policy policy_;
   std::unordered_map<std::string, Spec> table_;
 };
 

@@ -27,6 +27,25 @@ bool add_scaled(int64_t base, int64_t n, int64_t unit, int64_t& out) {
   return !__builtin_mul_overflow(n, unit, &scaled) && !__builtin_add_overflow(base, scaled, &out);
 }
 
+// Compares without leaking, through timing, how many leading bytes matched.
+bool constant_time_equal(const std::string& a, const std::string& b) {
+  unsigned char diff = static_cast<unsigned char>(a.size() != b.size());
+  const size_t n = std::max(a.size(), b.size());
+  for (size_t i = 0; i < n; ++i) {
+    const unsigned char x = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+    const unsigned char y = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+    diff |= static_cast<unsigned char>(x ^ y);
+  }
+  return diff == 0;
+}
+
+constexpr int kMaxAuthFailures = 3;
+
+bool is_key_creating(const std::string& name) {
+  return name == "SET" || name == "MSET" || name == "APPEND" || name == "INCR" || name == "DECR" ||
+         name == "INCRBY" || name == "DECRBY";
+}
+
 }  // namespace
 
 Commands::Commands(Store& store, Stats& stats, CommandHooks hooks)
@@ -60,7 +79,7 @@ Commands::Commands(Store& store, Stats& stats, CommandHooks hooks)
   };
 }
 
-bool Commands::execute(const std::vector<std::string>& argv, std::string& out) {
+bool Commands::execute(const std::vector<std::string>& argv, std::string& out, Session* session) {
   stats_.total_commands.fetch_add(1, std::memory_order_relaxed);
   if (argv.empty()) return true;
   const std::string name = upper(argv[0]);
@@ -68,7 +87,30 @@ bool Commands::execute(const std::vector<std::string>& argv, std::string& out) {
     append_simple(out, "OK");
     return false;
   }
+  if (session && name == "AUTH") {
+    if (argv.size() != 2) {
+      append_error(out, "ERR wrong number of arguments for 'auth' command");
+      return true;
+    }
+    if (policy_.password.empty()) {
+      append_error(out, "ERR AUTH <password> called without any password configured");
+      return true;
+    }
+    if (constant_time_equal(argv[1], policy_.password)) {
+      session->authed = true;
+      session->auth_failures = 0;
+      append_simple(out, "OK");
+      return true;
+    }
+    append_error(out, "WRONGPASS invalid password");
+    return ++session->auth_failures < kMaxAuthFailures;  // hang up after repeated guesses
+  }
+  if (session && !policy_.password.empty() && !session->authed) {
+    append_error(out, "NOAUTH Authentication required.");
+    return true;
+  }
   auto it = table_.find(name);
+  if (it != table_.end() && session && policy_.disabled.count(name)) it = table_.end();
   if (it == table_.end()) {
     std::string shown = argv[0].substr(0, 64);
     append_error(out, "ERR unknown command '" + shown + "'");
@@ -79,6 +121,14 @@ bool Commands::execute(const std::vector<std::string>& argv, std::string& out) {
   if ((sp.arity > 0 && n != sp.arity) || (sp.arity < 0 && n < -sp.arity)) {
     append_error(out, "ERR wrong number of arguments for '" + lower(name) + "' command");
     return true;
+  }
+  if (session && policy_.max_keys > 0 && is_key_creating(name)) {
+    // MSET can add many keys at once; for the rest, only a brand-new key counts.
+    const size_t incoming = (name == "MSET") ? argv.size() / 2 : (store_.exists(argv[1]) ? 0 : 1);
+    if (incoming > 0 && store_.dbsize() + incoming > policy_.max_keys) {
+      append_error(out, "OOM command not allowed: the key limit has been reached");
+      return true;
+    }
   }
   (this->*sp.fn)(argv, out);
   return true;

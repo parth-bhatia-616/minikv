@@ -57,3 +57,20 @@ Strings only (no lists, hashes, sets); one database; no replication, transaction
 a log of appends to one huge value grows quadratically until the next `REWRITEAOF`. `REWRITEAOF` runs on
 the calling worker thread (other connections on that thread wait), and copies one shard at a time, so
 peak extra memory is about one shard. See [docs/DESIGN.md](docs/DESIGN.md) for why.
+
+## Running it on the public internet
+
+minikv has no TLS, so treat the password as a speed bump, not as real security, and put it behind a private network or a TLS proxy for anything important. For a public demo, lock it down:
+
+```sh
+MINIKV_PASSWORD='a-long-random-string' ./build/minikv --host 0.0.0.0 --port 6380 \
+  --aof data/minikv.aof --max-keys 100000 --max-value-bytes 1048576 --max-clients 200 \
+  --disable-commands FLUSHALL,KEYS,REWRITEAOF
+```
+
+* `AUTH <password>`: every other command answers `-NOAUTH` until it succeeds. The comparison is constant-time and a connection is closed after 3 wrong guesses. Prefer the environment variable over `--requirepass`, which shows up in `ps`.
+* `--disable-commands`: the listed commands are answered as unknown.
+* `--max-keys`, `--max-value-bytes`, `--max-clients`: stop one client from filling the disk or memory.
+* Starting on a non-local address with no password prints a warning.
+
+A `Dockerfile` and a `fly.toml` are included. With Fly.io: `fly launch --no-deploy --copy-config`, `fly volumes create minikv_data --size 1`, `fly secrets set MINIKV_PASSWORD=...`, `fly deploy`. Then `redis-cli -h <app>.fly.dev -p 6380 -a <password>`.

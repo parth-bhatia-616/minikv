@@ -1,0 +1,18 @@
+app = "minikv-demo"   # change to a unique name
+primary_region = "bom"
+
+[mounts]
+  source = "minikv_data"
+  destination = "/data"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 6380
+  auto_stop_machines = "off"
+  min_machines_running = 1
+  [[services.ports]]
+    port = 6380
+
+[[vm]]
+  memory = "256mb"
+  cpus = 1

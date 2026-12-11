@@ -29,6 +29,7 @@ struct Conn {
   std::string out;
   size_t out_off = 0;
   bool closing = false;
+  Session session;
   uint32_t interest = 0;
   explicit Conn(int f, const ProtocolLimits& l) : fd(f), parser(l) {}
   size_t pending() const { return out.size() - out_off; }
@@ -187,7 +188,7 @@ class Worker {
         c.closing = true;
         break;
       }
-      if (!cmds_.execute(args_, c.out)) c.closing = true;
+      if (!cmds_.execute(args_, c.out, &c.session)) c.closing = true;
     }
     c.in.erase(0, c.in.size() - view.size());
     if (c.closing) c.in.clear();
@@ -265,6 +266,7 @@ bool Server::start(std::string& err) {
     hooks.aof_info = [this] { return aof_->info(); };
   }
   commands_ = std::make_unique<Commands>(*store_, stats_, hooks);
+  commands_->set_policy(cfg_.policy);
 
   if (aof_) {
     std::string sink;

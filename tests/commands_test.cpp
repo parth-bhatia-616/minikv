@@ -145,3 +145,15 @@ TEST(cmd_info_and_rewrite_without_aof) {
   CHECK(info.find("keys:0") != std::string::npos);
   CHECK_EQ(r.run({"REWRITEAOF"}), "-ERR append-only file is not enabled\r\n");
 }
+
+TEST(cmd_trusted_callers_skip_auth_and_limits) {
+  // No Session (AOF replay, internal use) must behave exactly as before even with a policy set.
+  Rig r;
+  Policy p;
+  p.password = "pw";
+  p.disabled = {"SET"};
+  p.max_keys = 1;
+  r.cmds.set_policy(p);
+  CHECK_EQ(r.run({"SET", "a", "1"}), "+OK\r\n");
+  CHECK_EQ(r.run({"SET", "b", "1"}), "+OK\r\n");
+}

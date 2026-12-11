@@ -402,3 +402,77 @@ TEST(server_stop_is_idempotent_and_restartable_port) {
   srv.wait();  // must return immediately once stopped
   CHECK(c.at_eof());
 }
+
+// ---- hardening: password, disabled commands, key limit ----
+
+TEST(server_requires_auth_and_accepts_the_right_password) {
+  ServerConfig cfg = base_cfg();
+  cfg.policy.password = "s3cret";
+  Server srv(cfg);
+  std::string err;
+  CHECK(srv.start(err));
+  Client c(srv.port());
+  CHECK_EQ(c.call({"GET", "a"}), "-NOAUTH Authentication required.\r\n");
+  CHECK_EQ(c.call({"SET", "a", "1"}), "-NOAUTH Authentication required.\r\n");
+  CHECK_EQ(c.call({"PING"}), "-NOAUTH Authentication required.\r\n");
+  CHECK_EQ(c.call({"AUTH", "wrong"}), "-WRONGPASS invalid password\r\n");
+  CHECK_EQ(c.call({"AUTH", "s3cret"}), "+OK\r\n");
+  CHECK_EQ(c.call({"SET", "a", "1"}), "+OK\r\n");
+  CHECK_EQ(c.call({"GET", "a"}), "$1\r\n1\r\n");
+  // A second connection starts unauthenticated again.
+  Client d(srv.port());
+  CHECK_EQ(d.call({"GET", "a"}), "-NOAUTH Authentication required.\r\n");
+}
+
+TEST(server_hangs_up_after_repeated_wrong_passwords) {
+  ServerConfig cfg = base_cfg();
+  cfg.policy.password = "s3cret";
+  Server srv(cfg);
+  std::string err;
+  CHECK(srv.start(err));
+  Client c(srv.port());
+  CHECK_EQ(c.call({"AUTH", "a"}), "-WRONGPASS invalid password\r\n");
+  CHECK_EQ(c.call({"AUTH", "b"}), "-WRONGPASS invalid password\r\n");
+  CHECK_EQ(c.call({"AUTH", "c"}), "-WRONGPASS invalid password\r\n");
+  CHECK(c.at_eof());
+}
+
+TEST(server_auth_without_configured_password_is_an_error) {
+  Server srv(base_cfg());
+  std::string err;
+  CHECK(srv.start(err));
+  Client c(srv.port());
+  CHECK_EQ(c.call({"AUTH", "x"}), "-ERR AUTH <password> called without any password configured\r\n");
+  CHECK_EQ(c.call({"PING"}), "+PONG\r\n");
+}
+
+TEST(server_disabled_commands_look_unknown) {
+  ServerConfig cfg = base_cfg();
+  cfg.policy.disabled = {"FLUSHALL", "KEYS"};
+  Server srv(cfg);
+  std::string err;
+  CHECK(srv.start(err));
+  Client c(srv.port());
+  CHECK_EQ(c.call({"SET", "a", "1"}), "+OK\r\n");
+  CHECK_EQ(c.call({"flushall"}), "-ERR unknown command 'flushall'\r\n");
+  CHECK_EQ(c.call({"KEYS", "*"}), "-ERR unknown command 'KEYS'\r\n");
+  CHECK_EQ(c.call({"GET", "a"}), "$1\r\n1\r\n");  // data survived
+}
+
+TEST(server_max_keys_blocks_new_keys_but_not_updates_or_deletes) {
+  ServerConfig cfg = base_cfg();
+  cfg.policy.max_keys = 2;
+  Server srv(cfg);
+  std::string err;
+  CHECK(srv.start(err));
+  Client c(srv.port());
+  CHECK_EQ(c.call({"SET", "a", "1"}), "+OK\r\n");
+  CHECK_EQ(c.call({"SET", "b", "1"}), "+OK\r\n");
+  const std::string oom = "-OOM command not allowed: the key limit has been reached\r\n";
+  CHECK_EQ(c.call({"SET", "c", "1"}), oom);
+  CHECK_EQ(c.call({"INCR", "n"}), oom);
+  CHECK_EQ(c.call({"MSET", "x", "1", "y", "2"}), oom);
+  CHECK_EQ(c.call({"SET", "a", "2"}), "+OK\r\n");  // overwrite is fine
+  CHECK_EQ(c.call({"DEL", "a"}), ":1\r\n");
+  CHECK_EQ(c.call({"SET", "c", "1"}), "+OK\r\n");  // room again
+}

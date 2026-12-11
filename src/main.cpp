@@ -1,3 +1,4 @@
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -18,7 +19,11 @@ static void usage(const char* prog) {
                "  --threads N       I/O threads (default 2)\n"
                "  --aof PATH        enable persistence, logging to PATH\n"
                "  --fsync POLICY    always | everysec | no (default everysec)\n"
-               "  --max-clients N   connection limit (default 10000)\n",
+               "  --max-clients N   connection limit (default 10000)\n"
+               "  --requirepass PW  require AUTH (or set MINIKV_PASSWORD, which keeps it out of ps)\n"
+               "  --disable-commands A,B  answer these commands as unknown (e.g. FLUSHALL,KEYS,REWRITEAOF)\n"
+               "  --max-keys N      refuse new keys beyond N (default unlimited)\n"
+               "  --max-value-bytes N  largest single argument (default 64 MiB)\n",
                prog);
 }
 
@@ -58,6 +63,26 @@ int main(int argc, char** argv) {
       cfg.aof_path = need("--aof");
     } else if (a == "--fsync") {
       if (!parse_fsync_policy(need("--fsync"), cfg.fsync)) { std::fprintf(stderr, "bad --fsync\n"); return 2; }
+    } else if (a == "--requirepass") {
+      cfg.policy.password = need("--requirepass");
+    } else if (a == "--disable-commands") {
+      std::string list = need("--disable-commands");
+      size_t pos = 0;
+      while (pos <= list.size()) {
+        size_t comma = list.find(',', pos);
+        if (comma == std::string::npos) comma = list.size();
+        std::string name = list.substr(pos, comma - pos);
+        for (auto& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (!name.empty()) cfg.policy.disabled.insert(name);
+        pos = comma + 1;
+      }
+    } else if (a == "--max-keys") {
+      if (!to_ul(need("--max-keys"), 1000000000, v)) { std::fprintf(stderr, "bad --max-keys\n"); return 2; }
+      cfg.policy.max_keys = v;
+    } else if (a == "--max-value-bytes") {
+      if (!to_ul(need("--max-value-bytes"), 1ul << 30, v) || v == 0) { std::fprintf(stderr, "bad --max-value-bytes\n"); return 2; }
+      cfg.limits.max_bulk_bytes = v;
+      if (cfg.limits.max_command_bytes < v) cfg.limits.max_command_bytes = v;
     } else if (a == "--help" || a == "-h") {
       usage(argv[0]);
       return 0;
@@ -66,6 +91,13 @@ int main(int argc, char** argv) {
       usage(argv[0]);
       return 2;
     }
+  }
+
+  if (cfg.policy.password.empty()) {
+    if (const char* env = std::getenv("MINIKV_PASSWORD")) cfg.policy.password = env;
+  }
+  if (cfg.host != "127.0.0.1" && cfg.host != "localhost" && cfg.policy.password.empty()) {
+    std::fprintf(stderr, "minikv: warning: listening on %s with no password; anyone who can reach the port can read and wipe your data\n", cfg.host.c_str());
   }
 
   // Block the signals before any thread exists so every thread inherits the mask,

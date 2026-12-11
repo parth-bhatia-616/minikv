@@ -2,6 +2,7 @@
 // Multi-threaded epoll TCP server.
 #include <atomic>
 #include <condition_variable>
+#include <unordered_set>
 #include <mutex>
 #include <cstdint>
 #include <memory>
@@ -25,6 +26,7 @@ struct ServerConfig {
   std::string aof_path;  // empty = no persistence
   FsyncPolicy fsync = FsyncPolicy::EverySec;
   ProtocolLimits limits;
+  Policy policy;  // password, disabled commands, key limit
   int sweep_interval_ms = 100;
 };
 
